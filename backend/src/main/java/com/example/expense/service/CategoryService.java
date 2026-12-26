@@ -9,7 +9,7 @@ import com.example.expense.mapper.CategoryMapper;
 import com.example.expense.mapper.ExpenseRecordMapper;
 import lombok.RequiredArgsConstructor;
 import org.springframework.stereotype.Service;
-import org.springframework.util.StringUtils;
+import org.springframework.transaction.annotation.Transactional;
 
 import java.time.LocalDateTime;
 import java.util.List;
@@ -22,8 +22,9 @@ public class CategoryService {
     private final ExpenseRecordMapper recordMapper;
 
     public List<Category> list(String type) {
+        String normalizedType = RecordService.normalizeType(type);
         LambdaQueryWrapper<Category> wrapper = new LambdaQueryWrapper<Category>()
-                .eq(StringUtils.hasText(type), Category::getType, type)
+                .eq(normalizedType != null, Category::getType, normalizedType)
                 .orderByAsc(Category::getType)
                 .orderByAsc(Category::getSortOrder)
                 .orderByAsc(Category::getId);
@@ -50,8 +51,14 @@ public class CategoryService {
         return category;
     }
 
+    @Transactional(rollbackFor = Exception.class)
     public Category update(Long id, CategoryRequest request) {
         Category category = getById(id);
+        // Records copy the type from their category, so changing the type of a
+        // category that already has records would make them disagree.
+        if (!request.getType().equals(category.getType()) && countRecordsByCategory(id) > 0) {
+            throw new BusinessException("该分类下已有账目，不能更改收支类型");
+        }
         checkDuplicate(request.getName(), request.getType(), id);
         category.setName(request.getName().trim());
         category.setType(request.getType());
@@ -63,14 +70,19 @@ public class CategoryService {
         return category;
     }
 
+    @Transactional(rollbackFor = Exception.class)
     public void delete(Long id) {
         getById(id);
-        Long used = recordMapper.selectCount(new LambdaQueryWrapper<ExpenseRecord>()
-                .eq(ExpenseRecord::getCategoryId, id));
-        if (used != null && used > 0) {
+        if (countRecordsByCategory(id) > 0) {
             throw new BusinessException("该分类下还有账目，不能删除");
         }
         categoryMapper.deleteById(id);
+    }
+
+    private long countRecordsByCategory(Long categoryId) {
+        Long count = recordMapper.selectCount(new LambdaQueryWrapper<ExpenseRecord>()
+                .eq(ExpenseRecord::getCategoryId, categoryId));
+        return count == null ? 0 : count;
     }
 
     private void checkDuplicate(String name, String type, Long excludeId) {

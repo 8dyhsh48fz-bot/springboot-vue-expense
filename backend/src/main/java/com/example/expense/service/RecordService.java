@@ -11,7 +11,6 @@ import lombok.RequiredArgsConstructor;
 import org.springframework.stereotype.Service;
 import org.springframework.util.StringUtils;
 
-import java.time.LocalDate;
 import java.time.LocalDateTime;
 import java.time.YearMonth;
 import java.util.List;
@@ -31,6 +30,7 @@ public class RecordService {
      * month = yyyy-MM, categoryId, type = EXPENSE / INCOME.
      */
     public List<ExpenseRecord> list(String month, Long categoryId, String type) {
+        String normalizedType = normalizeType(type);
         LambdaQueryWrapper<ExpenseRecord> wrapper = new LambdaQueryWrapper<>();
         if (StringUtils.hasText(month)) {
             YearMonth yearMonth = parseMonth(month);
@@ -38,7 +38,7 @@ public class RecordService {
                     .lt(ExpenseRecord::getRecordDate, yearMonth.plusMonths(1).atDay(1));
         }
         wrapper.eq(categoryId != null, ExpenseRecord::getCategoryId, categoryId)
-                .eq(StringUtils.hasText(type), ExpenseRecord::getType, type)
+                .eq(normalizedType != null, ExpenseRecord::getType, normalizedType)
                 .orderByDesc(ExpenseRecord::getRecordDate)
                 .orderByDesc(ExpenseRecord::getId);
         List<ExpenseRecord> records = recordMapper.selectList(wrapper);
@@ -117,13 +117,25 @@ public class RecordService {
 
     static YearMonth parseMonth(String month) {
         try {
-            return YearMonth.parse(month);
+            return YearMonth.parse(month.trim());
         } catch (RuntimeException e) {
             throw new BusinessException("month 格式应为 yyyy-MM，例如 2026-01");
         }
     }
 
-    static LocalDate monthStart(YearMonth month) {
-        return month.atDay(1);
+    /**
+     * Normalize a type filter: blank means "no filter" (null), otherwise the
+     * value must be EXPENSE or INCOME (case-insensitive, surrounding spaces
+     * ignored). Anything else is a bad request instead of an empty result.
+     */
+    static String normalizeType(String type) {
+        if (type == null || type.trim().isEmpty()) {
+            return null;
+        }
+        String normalized = type.trim().toUpperCase();
+        if (!"EXPENSE".equals(normalized) && !"INCOME".equals(normalized)) {
+            throw new BusinessException("type 只能是 EXPENSE 或 INCOME");
+        }
+        return normalized;
     }
 }

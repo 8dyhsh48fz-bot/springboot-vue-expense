@@ -6,6 +6,7 @@
     </header>
 
     <p v-if="error" class="error">{{ error }}</p>
+    <p v-if="notice" class="notice">{{ notice }}</p>
 
     <section class="toolbar">
       <label>
@@ -14,7 +15,7 @@
       </label>
       <label>
         类型
-        <select v-model="filters.type" @change="reload">
+        <select v-model="filters.type" @change="onTypeFilterChange">
           <option value="">全部</option>
           <option value="EXPENSE">支出</option>
           <option value="INCOME">收入</option>
@@ -24,22 +25,25 @@
         分类
         <select v-model="filters.categoryId" @change="reload">
           <option value="">全部</option>
-          <option v-for="c in categories" :key="c.id" :value="c.id">
+          <option v-for="c in filterCategories" :key="c.id" :value="c.id">
             {{ c.name }}（{{ c.type === 'INCOME' ? '收入' : '支出' }}）
           </option>
         </select>
       </label>
     </section>
 
-    <StatsCards :stats="stats" />
+    <StatsCards :stats="stats" :month="filters.month" />
 
-    <RecordForm
-      v-if="showForm"
-      :categories="categories"
-      :record="editingRecord"
-      @save="saveRecord"
-      @cancel="closeForm"
-    />
+    <div v-if="showForm" ref="formWrap">
+      <RecordForm
+        :categories="categories"
+        :record="editingRecord"
+        :saving="saving"
+        :default-date="defaultDate"
+        @save="saveRecord"
+        @cancel="closeForm"
+      />
+    </div>
 
     <section class="table-wrap">
       <table>
@@ -68,7 +72,9 @@
             </td>
           </tr>
           <tr v-if="!loading && records.length === 0">
-            <td colspan="6" class="empty">这个月还没有账目</td>
+            <td colspan="6" class="empty">
+              {{ filters.type || filters.categoryId ? '当前筛选条件下没有账目' : '这个月还没有账目' }}
+            </td>
           </tr>
           <tr v-if="loading">
             <td colspan="6" class="empty">加载中…</td>
@@ -89,8 +95,39 @@
       </form>
       <ul class="cat-list">
         <li v-for="c in categories" :key="c.id">
-          <span>{{ c.name }} · {{ c.type === 'INCOME' ? '收入' : '支出' }}</span>
-          <button class="danger" @click="removeCategory(c)">删除</button>
+          <form
+            v-if="editingCategoryId === c.id"
+            class="cat-edit"
+            @submit.prevent="saveCategoryEdit(c)"
+          >
+            <input v-model.trim="categoryDraft.name" maxlength="50" required />
+            <select v-model="categoryDraft.type">
+              <option value="EXPENSE">支出</option>
+              <option value="INCOME">收入</option>
+            </select>
+            <input
+              v-model="categoryDraft.sortOrder"
+              class="sort-input"
+              type="number"
+              placeholder="排序（可空）"
+            />
+            <button type="submit" class="primary" :disabled="savingCategory">
+              {{ savingCategory ? '保存中…' : '保存' }}
+            </button>
+            <button type="button" :disabled="savingCategory" @click="cancelCategoryEdit">
+              取消
+            </button>
+          </form>
+          <template v-else>
+            <span>
+              {{ c.name }} · {{ c.type === 'INCOME' ? '收入' : '支出' }}
+              <template v-if="c.sortOrder != null"> · 排序 {{ c.sortOrder }}</template>
+            </span>
+            <span class="cat-actions">
+              <button @click="startCategoryEdit(c)">编辑</button>
+              <button class="danger" @click="removeCategory(c)">删除</button>
+            </span>
+          </template>
         </li>
       </ul>
     </section>
@@ -98,8 +135,9 @@
 </template>
 
 <script setup>
-import { onMounted, reactive, ref } from 'vue'
+import { computed, nextTick, onMounted, reactive, ref } from 'vue'
 import { categoryApi, recordApi, statsApi } from './api/index.js'
+import { formatLocalDate, formatLocalMonth } from './utils/date.js'
 import RecordForm from './components/RecordForm.vue'
 import StatsCards from './components/StatsCards.vue'
 
@@ -108,22 +146,48 @@ const records = ref([])
 const stats = ref(null)
 const loading = ref(false)
 const error = ref('')
+const notice = ref('')
 const showForm = ref(false)
 const editingRecord = ref(null)
+const saving = ref(false)
+const formWrap = ref(null)
 
 const filters = reactive({
-  month: new Date().toISOString().slice(0, 7), // yyyy-MM
+  month: formatLocalMonth(), // yyyy-MM, local time
   type: '',
   categoryId: ''
 })
 
 const newCategory = reactive({ name: '', type: 'EXPENSE' })
 
+// Inline category editing: one row at a time.
+const editingCategoryId = ref(null)
+const categoryDraft = reactive({ name: '', type: 'EXPENSE', sortOrder: '' })
+const savingCategory = ref(false)
+
+// Category options follow the type filter.
+const filterCategories = computed(() =>
+  filters.type ? categories.value.filter((c) => c.type === filters.type) : categories.value
+)
+
+// Default date for a new record: today in the current month, otherwise
+// the first day of the month being viewed.
+const defaultDate = computed(() =>
+  !filters.month || filters.month === formatLocalMonth()
+    ? formatLocalDate()
+    : `${filters.month}-01`
+)
+
+// Race guard: only the latest reload may write state.
+let requestId = 0
+
 async function loadCategories() {
   categories.value = await categoryApi.list()
 }
 
 async function reload() {
+  if (!filters.month) filters.month = formatLocalMonth()
+  const myId = ++requestId
   loading.value = true
   error.value = ''
   try {
@@ -134,13 +198,26 @@ async function reload() {
       recordApi.list(params),
       statsApi.monthly(filters.month)
     ])
+    if (myId !== requestId) return
     records.value = recordList
     stats.value = monthly
   } catch (e) {
+    if (myId !== requestId) return
     error.value = e.message
   } finally {
-    loading.value = false
+    if (myId === requestId) loading.value = false
   }
+}
+
+function onTypeFilterChange() {
+  // Drop a category selection that no longer matches the type filter.
+  if (
+    filters.categoryId !== '' &&
+    !filterCategories.value.some((c) => String(c.id) === String(filters.categoryId))
+  ) {
+    filters.categoryId = ''
+  }
+  reload()
 }
 
 function openCreate() {
@@ -151,6 +228,9 @@ function openCreate() {
 function openEdit(record) {
   editingRecord.value = record
   showForm.value = true
+  nextTick(() => {
+    formWrap.value?.scrollIntoView({ behavior: 'smooth', block: 'start' })
+  })
 }
 
 function closeForm() {
@@ -159,23 +239,42 @@ function closeForm() {
 }
 
 async function saveRecord(payload) {
+  if (saving.value) return
+  saving.value = true
   error.value = ''
+  notice.value = ''
+  // Capture before closeForm() clears editingRecord.
+  const editingId = editingRecord.value?.id ?? null
+  const savedMonth = (payload.recordDate || '').slice(0, 7)
   try {
-    if (editingRecord.value) {
-      await recordApi.update(editingRecord.value.id, payload)
+    if (editingId !== null) {
+      await recordApi.update(editingId, payload)
     } else {
       await recordApi.create(payload)
     }
     closeForm()
     await reload()
+    notice.value =
+      savedMonth && savedMonth !== filters.month
+        ? `已保存到 ${savedMonth}（不在当前筛选月份中，切换月份可查看）`
+        : '保存成功'
   } catch (e) {
     error.value = e.message
+  } finally {
+    saving.value = false
   }
 }
 
 async function removeRecord(record) {
-  if (!window.confirm(`确定删除这笔账目吗？（${record.categoryName} ¥${record.amount}）`)) return
+  if (
+    !window.confirm(
+      `确定删除这笔账目吗？（${record.categoryName} ¥${Number(record.amount).toFixed(2)}）`
+    )
+  ) {
+    return
+  }
   error.value = ''
+  notice.value = ''
   try {
     await recordApi.remove(record.id)
     await reload()
@@ -186,6 +285,7 @@ async function removeRecord(record) {
 
 async function addCategory() {
   error.value = ''
+  notice.value = ''
   try {
     await categoryApi.create({ name: newCategory.name, type: newCategory.type })
     newCategory.name = ''
@@ -195,11 +295,55 @@ async function addCategory() {
   }
 }
 
+function startCategoryEdit(category) {
+  editingCategoryId.value = category.id
+  categoryDraft.name = category.name
+  categoryDraft.type = category.type
+  categoryDraft.sortOrder = category.sortOrder ?? ''
+}
+
+function cancelCategoryEdit() {
+  editingCategoryId.value = null
+}
+
+async function saveCategoryEdit(category) {
+  if (savingCategory.value) return
+  savingCategory.value = true
+  error.value = ''
+  notice.value = ''
+  try {
+    await categoryApi.update(category.id, {
+      name: categoryDraft.name,
+      type: categoryDraft.type,
+      sortOrder:
+        categoryDraft.sortOrder === '' || categoryDraft.sortOrder === null
+          ? null
+          : Number(categoryDraft.sortOrder)
+    })
+    editingCategoryId.value = null
+    // Category names/types can appear in the record list and summary.
+    await loadCategories()
+    await reload()
+  } catch (e) {
+    // Stay in edit mode so the user can fix the input.
+    error.value = e.message
+  } finally {
+    savingCategory.value = false
+  }
+}
+
 async function removeCategory(category) {
   if (!window.confirm(`确定删除分类「${category.name}」吗？`)) return
   error.value = ''
+  notice.value = ''
   try {
     await categoryApi.remove(category.id)
+    if (String(filters.categoryId) === String(category.id)) {
+      filters.categoryId = ''
+    }
+    if (editingCategoryId.value === category.id) {
+      editingCategoryId.value = null
+    }
     await loadCategories()
     await reload()
   } catch (e) {
@@ -208,12 +352,27 @@ async function removeCategory(category) {
 }
 
 onMounted(async () => {
+  // Load everything in parallel so a category error is not cleared by
+  // a subsequent reload, and share the requestId race guard with it.
+  const myId = ++requestId
+  loading.value = true
+  error.value = ''
   try {
-    await loadCategories()
+    const [cats, recordList, monthly] = await Promise.all([
+      categoryApi.list(),
+      recordApi.list({ month: filters.month }),
+      statsApi.monthly(filters.month)
+    ])
+    if (myId !== requestId) return
+    categories.value = cats
+    records.value = recordList
+    stats.value = monthly
   } catch (e) {
+    if (myId !== requestId) return
     error.value = e.message
+  } finally {
+    if (myId === requestId) loading.value = false
   }
-  await reload()
 })
 </script>
 
@@ -225,6 +384,9 @@ body {
   color: #111827;
   font-family: system-ui, -apple-system, "Segoe UI", "Microsoft YaHei", sans-serif;
 }
+</style>
+
+<style scoped>
 .page { max-width: 960px; margin: 0 auto; padding: 24px 16px 48px; }
 header {
   display: flex;
@@ -242,10 +404,24 @@ button {
 }
 button.primary { background: #2563eb; border-color: #2563eb; color: #fff; }
 button.danger { color: #dc2626; }
+button:disabled { opacity: 0.6; cursor: default; }
 .error {
+  position: sticky;
+  top: 12px;
+  z-index: 10;
   background: #fef2f2;
   border: 1px solid #fecaca;
   color: #b91c1c;
+  border-radius: 8px;
+  padding: 10px 14px;
+}
+.notice {
+  position: sticky;
+  top: 12px;
+  z-index: 10;
+  background: #f0fdf4;
+  border: 1px solid #bbf7d0;
+  color: #15803d;
   border-radius: 8px;
   padding: 10px 14px;
 }
@@ -262,7 +438,8 @@ button.danger { color: #dc2626; }
   font-size: 14px;
   color: #374151;
 }
-.toolbar input, .toolbar select, .cat-form input, .cat-form select {
+.toolbar input, .toolbar select, .cat-form input, .cat-form select,
+.cat-edit input, .cat-edit select {
   padding: 8px 10px;
   border: 1px solid #d1d5db;
   border-radius: 8px;
@@ -297,8 +474,19 @@ td.num, th.num { text-align: right; }
   display: flex;
   justify-content: space-between;
   align-items: center;
+  gap: 8px;
   padding: 8px 0;
   border-top: 1px solid #f3f4f6;
   font-size: 14px;
 }
+.cat-actions { white-space: nowrap; }
+.cat-actions button + button { margin-left: 6px; }
+.cat-edit {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  flex: 1;
+}
+.cat-edit .sort-input { width: 120px; }
 </style>

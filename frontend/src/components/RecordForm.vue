@@ -22,7 +22,14 @@
 
     <label>
       金额
-      <input v-model.number="form.amount" type="number" min="0.01" step="0.01" required />
+      <input
+        v-model.number="form.amount"
+        type="number"
+        min="0.01"
+        max="9999999999.99"
+        step="0.01"
+        required
+      />
     </label>
 
     <label>
@@ -35,31 +42,42 @@
       <input v-model.trim="form.note" type="text" maxlength="255" placeholder="可选" />
     </label>
 
+    <p v-if="filteredCategories.length === 0" class="hint">
+      当前类型下暂无分类，请先在下方「分类管理」中添加
+    </p>
+
     <div class="actions">
-      <button type="submit" :disabled="saving">{{ saving ? '保存中…' : '保存' }}</button>
+      <button
+        type="submit"
+        :disabled="props.saving || filteredCategories.length === 0"
+      >
+        {{ props.saving ? '保存中…' : '保存' }}
+      </button>
       <button type="button" class="ghost" @click="$emit('cancel')">取消</button>
     </div>
   </form>
 </template>
 
 <script setup>
-import { computed, reactive, ref, watch } from 'vue'
+import { computed, reactive, watch } from 'vue'
+import { formatLocalDate } from '../utils/date.js'
 
 const props = defineProps({
   categories: { type: Array, default: () => [] },
   // null = create mode; an object = edit that record
-  record: { type: Object, default: null }
+  record: { type: Object, default: null },
+  saving: { type: Boolean, default: false },
+  defaultDate: { type: String, default: '' }
 })
 const emit = defineEmits(['save', 'cancel'])
 
-const saving = ref(false)
 const editing = computed(() => props.record !== null)
 
 const form = reactive({
   type: 'EXPENSE',
   categoryId: null,
   amount: null,
-  recordDate: new Date().toISOString().slice(0, 10),
+  recordDate: formatLocalDate(),
   note: ''
 })
 
@@ -76,6 +94,14 @@ watch(
       form.amount = Number(record.amount)
       form.recordDate = record.recordDate
       form.note = record.note || ''
+    } else {
+      // Back to a clean create form (e.g. switching from edit to create
+      // while the form stays mounted).
+      form.type = 'EXPENSE'
+      form.categoryId = null
+      form.amount = null
+      form.recordDate = props.defaultDate || formatLocalDate()
+      form.note = ''
     }
   },
   { immediate: true }
@@ -86,18 +112,14 @@ function onTypeChange() {
   form.categoryId = null
 }
 
-async function submit() {
-  saving.value = true
-  try {
-    await emit('save', {
-      categoryId: form.categoryId,
-      amount: form.amount,
-      recordDate: form.recordDate,
-      note: form.note || null
-    })
-  } finally {
-    saving.value = false
-  }
+function submit() {
+  if (props.saving) return
+  emit('save', {
+    categoryId: form.categoryId,
+    amount: form.amount,
+    recordDate: form.recordDate,
+    note: form.note || null
+  })
 }
 </script>
 
@@ -120,6 +142,12 @@ input, select {
   border: 1px solid #d1d5db;
   border-radius: 8px;
   font-size: 14px;
+}
+.hint {
+  grid-column: 1 / -1;
+  margin: 0;
+  font-size: 14px;
+  color: #b45309;
 }
 .actions { display: flex; gap: 8px; }
 button {

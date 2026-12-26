@@ -9,10 +9,13 @@ import org.springframework.util.StringUtils;
 import java.math.BigDecimal;
 import java.time.LocalDate;
 import java.time.YearMonth;
+import java.time.ZoneId;
 
 @Service
 @RequiredArgsConstructor
 public class StatsService {
+
+    private static final ZoneId APP_ZONE = ZoneId.of("Asia/Shanghai");
 
     private final ExpenseRecordMapper recordMapper;
 
@@ -24,7 +27,7 @@ public class StatsService {
     public MonthlyStats monthly(String month) {
         YearMonth yearMonth = StringUtils.hasText(month)
                 ? RecordService.parseMonth(month)
-                : YearMonth.now();
+                : YearMonth.now(APP_ZONE);
         LocalDate start = yearMonth.atDay(1);
         LocalDate end = yearMonth.plusMonths(1).atDay(1);
 
