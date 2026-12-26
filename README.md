@@ -1,5 +1,7 @@
 # 个人记账（Spring Boot + Vue 全栈示例）
 
+[![CI](https://github.com/8dyhsh48fz-bot/springboot-vue-expense/actions/workflows/ci.yml/badge.svg)](https://github.com/8dyhsh48fz-bot/springboot-vue-expense/actions/workflows/ci.yml)
+
 一个前后端分离的个人记账应用：记录收入与支出，按分类管理，按月查看总收入、总支出、结余和分类汇总（带占比条）。
 
 ## 技术栈
